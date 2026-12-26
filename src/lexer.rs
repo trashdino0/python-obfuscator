@@ -1,5 +1,5 @@
-/// Minimal Python tokenizer that preserves source exactly.
-/// It splits source into tokens so transforms can safely skip strings/comments.
+//! Minimal Python tokenizer that preserves source exactly.
+//! It splits source into tokens so transforms can safely skip strings/comments.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokKind {
@@ -22,6 +22,41 @@ impl Token {
     fn new(kind: TokKind, text: String) -> Self {
         Self { kind, text }
     }
+}
+
+/// Nearest significant token before `idx` (skipping whitespace/comments/newlines).
+pub(crate) fn prev_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
+    if idx == 0 {
+        return None;
+    }
+    idx -= 1;
+    loop {
+        match toks[idx].kind {
+            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => {
+                if idx == 0 {
+                    return None;
+                }
+                idx -= 1;
+            }
+            _ => return Some(idx),
+        }
+    }
+}
+
+/// Nearest significant token after `idx` (skipping whitespace/comments/newlines).
+pub(crate) fn next_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
+    idx += 1;
+    while idx < toks.len() {
+        match toks[idx].kind {
+            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => idx += 1,
+            _ => return Some(idx),
+        }
+    }
+    None
+}
+
+pub(crate) fn is_dot(idx: usize, toks: &[Token]) -> bool {
+    toks[idx].kind == TokKind::Op && toks[idx].text == "."
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -64,10 +99,6 @@ pub(crate) fn parse_string(src: &str, start: usize) -> Option<(String, usize)> {
     if !prefix.is_empty() && !is_valid_prefix(&prefix) {
         return None;
     }
-    // If prefix contains identifier chars beyond a valid prefix, this isn't
-    // a string (e.g. `foo"bar"` is not a string start). Caller only calls
-    // this when at ident boundary, so a non-empty invalid prefix means bail.
-    // Determine triple vs single quote.
     let triple = i + 2 < n && b[i + 1] as char == q && b[i + 2] as char == q;
     let is_raw = prefix.to_lowercase().contains('r');
     let is_fstr = prefix.to_lowercase().contains('f');

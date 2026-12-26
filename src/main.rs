@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pipeline::{collect_py_files, obfuscate_source, parse_keep, ObfsOptions};
+use pipeline::{collect_py_files, obfuscate_source, parse_keep, ObfsOptions, Stats};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -172,6 +172,24 @@ fn write_output(dest: &Path, content: &str) -> Result<(), String> {
     fs::write(dest, content).map_err(|e| format!("write {}: {e}", dest.display()))
 }
 
+fn process_file(
+    input: &Path,
+    output: &Path,
+    opts: &ObfsOptions,
+    pack: bool,
+    python: &str,
+    strict: bool,
+) -> Result<Stats, String> {
+    let src = fs::read_to_string(input).map_err(|e| format!("read {}: {e}", input.display()))?;
+    check_risks(input, &src, strict)?;
+    let (mut out, stats) = obfuscate_source(&src, opts);
+    if pack {
+        out = pack::pack_source(&out, opts, python)?;
+    }
+    write_output(output, &out)?;
+    Ok(stats)
+}
+
 fn run_obfuscate(a: &ObfArgs) -> Result<(), String> {
     let input = a
         .input
@@ -194,14 +212,7 @@ fn run_obfuscate(a: &ObfArgs) -> Result<(), String> {
     );
 
     if input.is_file() {
-        let src =
-            fs::read_to_string(input).map_err(|e| format!("read {}: {e}", input.display()))?;
-        check_risks(input, &src, a.strict)?;
-        let (mut out, stats) = obfuscate_source(&src, &opts);
-        if a.pack {
-            out = pack::pack_source(&out, &opts, &a.python)?;
-        }
-        write_output(output, &out)?;
+        let stats = process_file(input, output, &opts, a.pack, &a.python, a.strict)?;
         if a.verbose {
             eprintln!(
                 "{} -> {} | renamed={} strings={} numbers={} bool/none={} dead={} flat={}{}",
@@ -244,13 +255,7 @@ fn run_obfuscate(a: &ObfArgs) -> Result<(), String> {
                 .strip_prefix(input)
                 .map_err(|e| format!("rel path: {e}"))?;
             let dest = output.join(rel);
-            let src = fs::read_to_string(f).map_err(|e| format!("read {}: {e}", f.display()))?;
-            check_risks(f, &src, a.strict)?;
-            let (mut out, stats) = obfuscate_source(&src, &opts);
-            if a.pack {
-                out = pack::pack_source(&out, &opts, &a.python)?;
-            }
-            write_output(&dest, &out)?;
+            let stats = process_file(f, &dest, &opts, a.pack, &a.python, a.strict)?;
             if a.verbose {
                 eprintln!(
                     "{} -> {} | renamed={} strings={} flat={}{}",

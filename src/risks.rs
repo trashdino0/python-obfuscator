@@ -3,44 +3,11 @@
 //! warnings, not errors — the code may still be fine (e.g. the dynamic name
 //! happens to be in `--keep`).
 
-use crate::lexer::{TokKind, Token};
+use crate::lexer::{is_dot, next_sig, prev_sig, TokKind, Token};
 
 pub struct Risk {
     pub line: usize,
     pub msg: String,
-}
-
-fn next_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
-    idx += 1;
-    while idx < toks.len() {
-        match toks[idx].kind {
-            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => idx += 1,
-            _ => return Some(idx),
-        }
-    }
-    None
-}
-
-fn prev_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
-    if idx == 0 {
-        return None;
-    }
-    idx -= 1;
-    loop {
-        match toks[idx].kind {
-            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => {
-                if idx == 0 {
-                    return None;
-                }
-                idx -= 1;
-            }
-            _ => return Some(idx),
-        }
-    }
-}
-
-fn is_dot(idx: usize, toks: &[Token]) -> bool {
-    toks[idx].kind == TokKind::Op && toks[idx].text == "."
 }
 
 /// Index of the `(` if the identifier at `i` is a call callee.
@@ -102,7 +69,7 @@ pub fn detect(toks: &[Token]) -> Vec<Risk> {
         if t.kind != TokKind::Ident {
             continue;
         }
-        let bare = prev_sig(toks, i).map(|p| !is_dot(p, toks)).unwrap_or(true);
+        let bare = prev_sig(toks, i).is_none_or(|p| !is_dot(p, toks));
         let call = call_paren(toks, i);
         let mut push = |msg: String| {
             if !out.iter().any(|r| r.line == line && r.msg == msg) && out.len() < 50 {
@@ -127,15 +94,10 @@ pub fn detect(toks: &[Token]) -> Vec<Risk> {
                     "get_type_hints() resolves string annotations by name — \"...\"-annotations are not rewritten".to_string(),
                 );
             }
-            "partial" if call.is_some() => {
-                // Both `partial(...)` and `functools.partial(...)`.
-                if let Some(p) = call {
-                    if has_kwarg(toks, p) {
-                        push(
-                            "functools.partial(..., kw=...) forwards kwarg names as data — they are not renamed".to_string(),
-                        );
-                    }
-                }
+            "partial" if call.is_some_and(|p| has_kwarg(toks, p)) => {
+                push(
+                    "functools.partial(..., kw=...) forwards kwarg names as data — they are not renamed".to_string(),
+                );
             }
             "import" => {
                 if let Some(n) = next_sig(toks, i) {

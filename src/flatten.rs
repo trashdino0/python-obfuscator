@@ -126,16 +126,12 @@ fn is_def_line(toks: &[Token], line: &Line) -> bool {
     if t.kind != TokKind::Ident {
         return false;
     }
-    let has_def = if t.text == "def" {
-        true
-    } else if t.text == "async" {
-        line.sig
-            .get(1)
-            .map(|&i| toks[i].kind == TokKind::Ident && toks[i].text == "def")
-            .unwrap_or(false)
-    } else {
-        false
-    };
+    let has_def = t.text == "def"
+        || (t.text == "async"
+            && line
+                .sig
+                .get(1)
+                .is_some_and(|&i| toks[i].kind == TokKind::Ident && toks[i].text == "def"));
     if !has_def {
         return false;
     }
@@ -151,12 +147,26 @@ fn stmt_allowed(toks: &[Token], line: &Line) -> bool {
     if first.kind == TokKind::Op && first.text == "@" {
         return false;
     }
-    if first.kind == TokKind::Ident {
-        match first.text.as_str() {
-            "def" | "class" | "async" | "if" | "elif" | "else" | "for" | "while" | "try"
-            | "except" | "finally" | "with" | "match" | "case" => return false,
-            _ => {}
-        }
+    if first.kind == TokKind::Ident
+        && matches!(
+            first.text.as_str(),
+            "def"
+                | "class"
+                | "async"
+                | "if"
+                | "elif"
+                | "else"
+                | "for"
+                | "while"
+                | "try"
+                | "except"
+                | "finally"
+                | "with"
+                | "match"
+                | "case"
+        )
+    {
+        return false;
     }
     for &i in &line.sig {
         let t = &toks[i];

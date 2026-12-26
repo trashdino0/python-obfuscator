@@ -1,4 +1,6 @@
-use crate::lexer::{parse_string, split_string, tokenize, TokKind, Token};
+use crate::lexer::{
+    is_dot, next_sig, parse_string, prev_sig, split_string, tokenize, TokKind, Token,
+};
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -99,40 +101,6 @@ fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
-/// Non-identifier token kinds we skip when looking for neighbours.
-fn prev_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
-    if idx == 0 {
-        return None;
-    }
-    idx -= 1;
-    loop {
-        match toks[idx].kind {
-            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => {
-                if idx == 0 {
-                    return None;
-                }
-                idx -= 1;
-            }
-            _ => return Some(idx),
-        }
-    }
-}
-
-fn next_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
-    idx += 1;
-    while idx < toks.len() {
-        match toks[idx].kind {
-            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => idx += 1,
-            _ => return Some(idx),
-        }
-    }
-    None
-}
-
-fn is_dot(idx: usize, toks: &[Token]) -> bool {
-    toks[idx].kind == TokKind::Op && toks[idx].text == "."
-}
-
 /// Collect names bound by `import ...` / `from ... import ...` — frozen.
 fn collect_imported(toks: &[Token]) -> HashSet<String> {
     let mut frozen = HashSet::new();
@@ -167,7 +135,6 @@ fn collect_imported(toks: &[Token]) -> HashSet<String> {
                         }
                         _ => {}
                     }
-                    // `as` handling below needs ident check; fall through.
                 }
                 if t.kind == TokKind::Ident {
                     if t.text == "import" && is_from {
@@ -372,10 +339,8 @@ fn collect_params(toks: &[Token], defined: &mut HashSet<String>) {
             {
                 j += 1;
             }
-            if is_def {
-                if j < toks.len() && toks[j].kind == TokKind::Ident {
-                    j += 1; // function name itself
-                }
+            if is_def && j < toks.len() && toks[j].kind == TokKind::Ident {
+                j += 1; // function name itself
             }
             while j < toks.len()
                 && matches!(
@@ -516,13 +481,7 @@ fn class_scoped_names(toks: &[Token]) -> HashSet<String> {
         let is_class = first == "class";
 
         if is_def || is_class {
-            let name_pos = if is_class {
-                1
-            } else if is_async_def {
-                2
-            } else {
-                1
-            };
+            let name_pos = if is_async_def { 2 } else { 1 };
             let in_class = matches!(stack.last(), Some((true, _)));
             if is_def && in_class {
                 if let Some(&ni) = ln.sig.get(name_pos) {
@@ -1131,10 +1090,11 @@ pub fn foreign_kwarg_indices(toks: &[Token], map: &HashMap<String, String>) -> H
                                 in_lambda = true;
                             } else if !in_lambda {
                                 if let Some(ni) = next_sig(toks, j) {
-                                    if toks[ni].kind == TokKind::Op && toks[ni].text == "=" {
-                                        if !(backed && params.contains(&t.text)) {
-                                            prot.insert(j);
-                                        }
+                                    if toks[ni].kind == TokKind::Op
+                                        && toks[ni].text == "="
+                                        && !(backed && params.contains(&t.text))
+                                    {
+                                        prot.insert(j);
                                     }
                                 }
                             }

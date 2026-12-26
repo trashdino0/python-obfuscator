@@ -1,4 +1,4 @@
-use crate::lexer::{split_string, TokKind, Token};
+use crate::lexer::{is_dot, next_sig, prev_sig, split_string, TokKind, Token};
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -96,76 +96,30 @@ pub fn strip_comments(toks: &mut [Token]) {
 
 /// Replace standalone string statements (docstrings / no-op string exprs)
 /// with `pass`. Safe: both are no-ops; `pass` keeps empty bodies valid.
-pub fn docstrings_to_pass(toks: &mut Vec<Token>) {
-    // Split token index ranges per physical line (Newline tokens delimit).
-    // A Str token containing newlines spans lines but is atomic; a line
-    // "contains only this string" if the Newline-delimited slice around it
-    // has no other significant token AND the Str has no siblings on its
-    // first/last physical line. Approximation: check the Newline-delimited
-    // slice for exactly one significant token.
-    let mut line_starts: Vec<usize> = vec![0];
-    for (i, t) in toks.iter().enumerate() {
-        if t.kind == TokKind::Newline {
-            line_starts.push(i + 1);
+pub fn docstrings_to_pass(toks: &mut [Token]) {
+    let mut start = 0;
+    let mut end = 0;
+    while end <= toks.len() {
+        if end < toks.len() && toks[end].kind != TokKind::Newline {
+            end += 1;
+            continue;
         }
-    }
-    // For each slice, count significant tokens.
-    for w in 0..line_starts.len() {
-        let s = line_starts[w];
-        let e = if w + 1 < line_starts.len() {
-            line_starts[w + 1]
-        } else {
-            toks.len() + 1
-        };
-        // indices [s, e) in token space, where e-1 may be the Newline.
-        let end = e.min(toks.len() + 1).saturating_sub(1);
-        let mut sig: Vec<usize> = vec![];
-        for i in s..end.min(toks.len()) {
-            match toks[i].kind {
-                TokKind::Whitespace | TokKind::Comment | TokKind::Newline => {}
-                _ => sig.push(i),
-            }
-        }
+        let sig: Vec<usize> = (start..end)
+            .filter(|&i| {
+                !matches!(
+                    toks[i].kind,
+                    TokKind::Whitespace | TokKind::Comment | TokKind::Newline
+                )
+            })
+            .collect();
         if sig.len() == 1 && toks[sig[0]].kind == TokKind::Str {
             let idx = sig[0];
-            // Preserve the token's leading indent (Whitespace before it stays).
             toks[idx].kind = TokKind::Ident;
             toks[idx].text = "pass".to_string();
         }
+        start = end + 1;
+        end += 1;
     }
-}
-
-fn prev_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
-    if idx == 0 {
-        return None;
-    }
-    idx -= 1;
-    loop {
-        match toks[idx].kind {
-            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => {
-                if idx == 0 {
-                    return None;
-                }
-                idx -= 1;
-            }
-            _ => return Some(idx),
-        }
-    }
-}
-
-fn next_sig(toks: &[Token], mut idx: usize) -> Option<usize> {
-    idx += 1;
-    while idx < toks.len() {
-        match toks[idx].kind {
-            TokKind::Whitespace | TokKind::Comment | TokKind::Newline => idx += 1,
-            _ => return Some(idx),
-        }
-    }
-    None
-}
-
-fn is_dot(idx: usize, toks: &[Token]) -> bool {
-    toks[idx].kind == TokKind::Op && toks[idx].text == "."
 }
 
 /// Token indices that must keep literal values: `case` patterns in match
@@ -308,12 +262,12 @@ pub fn encrypt_strings(
         let parts: Vec<String> = chunk_bounds(&body, 96)
             .into_iter()
             .map(|(a, b)| {
-                let enc = to_hex(&xor_keystream(body[a..b].as_bytes(), key));
+                let enc = to_hex(&xor_keystream(&body.as_bytes()[a..b], key));
                 format!("{decoder}(\"{enc}\")")
             })
             .collect();
-        toks[i].text = if parts.len() == 1 {
-            parts.into_iter().next().unwrap()
+        toks[i].text = if let [part] = parts.as_slice() {
+            part.clone()
         } else {
             format!("({})", parts.join("+"))
         };
@@ -336,8 +290,6 @@ fn is_plain_decimal_int(text: &str) -> Option<u64> {
     if clean.is_empty() || clean.len() > 19 {
         return None;
     }
-    // Leading zeros (`007`) are a syntax error in py3 anyway; encoding them
-    // would FIX the file — still fine to encode, but skip `0` itself noise?
     clean.parse::<u64>().ok()
 }
 
@@ -349,9 +301,8 @@ pub fn encode_numbers(toks: &mut [Token], seed: u64, prot: &HashSet<usize>) -> u
         if toks[i].kind != TokKind::Number || prot.contains(&i) {
             continue;
         }
-        // Don't touch numbers directly after a dot (`x.5` lexes whole, but
-        // `5 .bit_length`? `5.` is float token; plain guard below suffices).
-        if prev_sig(toks, i).map(|p| is_dot(p, toks)).unwrap_or(false) {
+        // Leave numbers after a dot untouched.
+        if prev_sig(toks, i).is_some_and(|p| is_dot(p, toks)) {
             continue;
         }
         let Some(v) = is_plain_decimal_int(&toks[i].text) else {
@@ -378,19 +329,17 @@ pub fn replace_bool_none(
         if toks[i].kind != TokKind::Ident || prot.contains(&i) {
             continue;
         }
-        if prev_sig(toks, i).map(|p| is_dot(p, toks)).unwrap_or(false) {
+        if prev_sig(toks, i).is_some_and(|p| is_dot(p, toks)) {
             continue;
         }
-        if toks[i].text == "True" {
-            toks[i].text = true_alias.to_string();
-            count += 1;
-        } else if toks[i].text == "False" {
-            toks[i].text = false_alias.to_string();
-            count += 1;
-        } else if toks[i].text == "None" {
-            toks[i].text = none_alias.to_string();
-            count += 1;
-        }
+        let alias = match toks[i].text.as_str() {
+            "True" => true_alias,
+            "False" => false_alias,
+            "None" => none_alias,
+            _ => continue,
+        };
+        toks[i].text = alias.to_string();
+        count += 1;
     }
     count
 }
@@ -427,13 +376,13 @@ pub fn clean_lines(s: &str) -> String {
 
 /// Split off shebang (`#!...`) so the header can go after it.
 pub fn split_shebang(src: &str) -> (Option<String>, String) {
-    if src.starts_with("#!") {
-        if let Some(pos) = src.find('\n') {
-            return (Some(src[..pos].to_string()), src[pos + 1..].to_string());
-        }
-        return (Some(src.to_string()), String::new());
+    if !src.starts_with("#!") {
+        return (None, src.to_string());
     }
-    (None, src.to_string())
+    match src.find('\n') {
+        Some(pos) => (Some(src[..pos].to_string()), src[pos + 1..].to_string()),
+        None => (Some(src.to_string()), String::new()),
+    }
 }
 
 /// Find the last leading `from __future__ import ...` line index (0-based).

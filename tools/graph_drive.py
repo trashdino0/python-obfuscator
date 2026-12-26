@@ -25,7 +25,6 @@ def rec(line):
     TRACE.append(line)
 
 
-# ---------------------------------------------------------------- turtle ---
 class MasterStub:
     pass
 
@@ -55,7 +54,6 @@ class TurtleStub:
         return f
 
 
-# -------------------------------------------------------------- tkinter ---
 BUTTON_COMMANDS = {}
 OPTION_VARS = []
 ENTRY_VALUES = []

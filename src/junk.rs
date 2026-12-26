@@ -191,9 +191,7 @@ pub fn insert_deadcode(s: &str, seed: u64, used: &mut HashSet<String>) -> (Strin
     let mut prev_nonblank: Option<usize> = None;
 
     for (idx, line) in lines.iter().enumerate() {
-        let Some(scan) = scans.get(idx) else {
-            continue;
-        };
+        let scan = &scans[idx];
         let trimmed = line.trim_end();
         if trimmed.trim().is_empty() {
             continue;
